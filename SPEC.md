@@ -4,7 +4,9 @@ This document describes the v1.0 build of **Concert Harp Glissando Generator**, 
 production helper for designing pedal-harp glissandi. It is a working foundation that is open to
 ongoing engine, notation, and UI refinement after the stable v1.0 release.
 
-The application provides a dedicated pedal-harp engine, practical export formats, staff and pedal-diagram notation, sampled audio preview, and a refined web UI.
+The application provides a dedicated pedal-harp engine, practical export formats (Standard MIDI File,
+MusicXML, and a Print / Save-as-PDF sheet), staff and pedal-diagram notation, sampled audio preview,
+self-contained share links and local presets, pedal-change analysis, and a refined web UI.
 
 ## 1. Purpose and Non-Purpose
 
@@ -16,8 +18,10 @@ v1.0 helps harpists, composers, orchestrators, and arrangers work with **pedal-h
   chord/scale (including enharmonic collapses), and render/preview/export the glissando.
 - **Reverse** (the headline feature): given a target chord or scale, compute the pedal setting(s)
   that make a single sweep across the strings sound that sonority, with correct enharmonic spelling.
+  When the exact target cannot be a pure glissando, report why and offer playable alternatives.
 
-It exports practical Standard MIDI File material for DAWs (Logic Pro, etc.).
+It exports practical Standard MIDI File material for DAWs (Logic Pro, etc.), MusicXML for notation
+editors (MuseScore, Sibelius, Dorico), and a printable pedal-diagram + grand-staff sheet.
 
 ### Non-Purpose
 
@@ -38,7 +42,9 @@ audio in the browser; preview is for confirming pitch, sweep, and approximate dy
   - **Flat (♭)** — top position — offset **−1** semitone.
   - **Natural (♮)** — middle position — offset **0**.
   - **Sharp (♯)** — bottom position — offset **+1** semitone.
-- **Home tuning**: with all pedals in the top position the harp sounds **C♭ major** (all flats).
+- **Home tuning**: with all pedals in the top position the harp sounds **C♭ major** (all flats). This
+  all-flat position is the physical reference the reverse solver measures pedal moves against; the
+  app's editing default is a different, friendlier starting point (all naturals — see §3).
 - A pedal sets the pitch of **every string of that letter** across the whole range simultaneously.
 - A **glissando** is a sweep across the strings; the sounding pitches are therefore fully determined
   by the pedal setting. Because there are only 7 letters but 12 pitch classes, pedals can be set so
@@ -64,10 +70,13 @@ The UI must expose at least:
   standard pedal diagram and as interactive controls.
 - **Reverse target**:
   - Root pitch class (C..B).
-  - Quality/sonority from the chord & scale library (see §6).
-  - Playable / Not playable status for the strict uninterrupted-glissando target.
+  - Quality/sonority from the chord & scale library (see §6), each labelled with how many of the 12
+    roots are playable.
+  - Playable / Not playable status for the strict uninterrupted-glissando target, with the blocked
+    letters named when not playable.
   - Playable alternatives that keep the same root and add the minimum practical color tones.
-  - Solution list with one-click apply to the pedal board.
+  - Solution list with one-click apply to the pedal board, per-solution preview, hover-to-preview on
+    the score, and a show-all / show-fewer toggle when there are many solutions.
 - **Glissando range**: lowest and highest string of the sweep, set with a two-handle slider bounded by the 47-string range.
 - **Direction**: ascending, descending, up-then-down, down-then-up.
 - **Tempo (BPM)** and **glissando duration** (in beats).
@@ -77,11 +86,19 @@ The UI must expose at least:
 - **Velocity** min/max and curve, plus a direction-aware **dynamic contour** (natural / inverted):
   natural rises on an ascending sweep, falls on a descending one, and peaks at the turn for up-down /
   down-up; inverted mirrors it.
-- **Preview volume**, **Play / Stop**.
-- **Export MIDI**.
+- **Preview volume**, **voice** (Standard / High quality), **Play / Stop**.
+- **Export MIDI**, **Export MusicXML**, **Print / Save-as-PDF**.
+- **Share link**: copy a self-contained URL that encodes the full state (see §12).
+- **Presets**: save the current state under a name, list saved presets, load and delete them (local,
+  see §12).
+- **Pedal-change**: capture the current pedals as a "from" setting and read the motion load to the
+  current "to" setting (see §13).
 - **UI language**: English / Japanese (labels only; never changes generated data).
 - **Reset**: header control that restores the musical state to defaults without clearing language, audio voice, volume, or saved presets.
 - **Credits** panel and printed attribution, including app URL, GitHub repository, creator name, and official website.
+
+**Defaults** (what Reset restores): all pedals natural (C major), sweep C3–C6, ascending, 120 BPM,
+2 beats, gate 90%, velocity 72–108 linear, natural contour, channel 1, Program Change off, program 47.
 
 ## 4. Internal Data Structures
 
@@ -92,12 +109,22 @@ The UI must expose at least:
 - `GlissSettings`: pedal state, sweep range, direction, tempo, duration, gate, velocity, channel,
   program-change settings.
 - `Sonority`: distinct sounding pitch classes + best chord/scale match (root, quality, name).
-- `PedalSolution`: a `PedalState` plus a quality score (pure coverage, accidental count).
+- `PedalSolution`: a `PedalState` plus quality scores (pitch classes, accidental count, pedal moves
+  from home).
+- `ReverseTargetAnalysis`: target pitch classes, ranked solutions, playable flag and reason
+  (`playable` / `blocked-letter` / `coverage-mismatch`), blocked letters, and `PlayableAlternative`s.
 - `NoteEvent`: `{ pitch, startTick, durationTicks, velocity, stringIndex }`.
 - `GeneratedGlissando`: settings snapshot, PPQ, total ticks, ordered sounding string list, notes,
   and summary metadata.
+- `HarpDoc`: a versioned, shareable snapshot of the whole musical state
+  (`{ v, mode, reverseRoot, reverseQuality, settings }`), used for share links and presets.
+- `PresetRecord`: `{ id, name, createdAt, doc }` for a locally stored preset.
+- `PedalChangeAnalysis`: per-foot change counts, the list of changes, whether the move is playable in
+  a single motion, and the fewest successive motions otherwise.
 
-MIDI-safe clamps: notes 0..127, velocity 1..127, channel 0..15, program byte 0..127.
+MIDI-safe clamps: notes 0..127, velocity 1..127, channel 0..15, program byte 0..127. All decoded or
+loaded `GlissSettings` are normalized and clamped before use, so a malformed share link or preset
+can never drive the engine out of range.
 
 ## 5. Pitch & Glissando Generation (Forward)
 
@@ -124,9 +151,12 @@ Each entry is `{ id, name, intervals }` with semitone intervals from a root. Min
 - Scales: major `{0,2,4,5,7,9,11}`, natural minor `{0,2,3,5,7,8,10}`, harmonic minor
   `{0,2,3,5,7,8,11}`.
 
+The library is ordered roughly most-specific/idiomatic first, so when two templates share the same
+pitch-class set (e.g. a symmetric chord) the earlier, more meaningful name wins.
+
 **Recognition (forward)**: reduce the 7 sounding pitch classes to a distinct set, then match against
-every library entry at all 12 roots. Prefer the match whose pitch-class set equals the sounding set;
-otherwise report the distinct pitch classes only.
+every library entry at all 12 roots. Prefer the match whose pitch-class set equals the sounding set,
+choosing a root that is a member of the set; otherwise report the distinct pitch classes only.
 
 ## 7. Reverse Solver (Sound → Pedals)
 
@@ -138,43 +168,94 @@ Given a target pitch-class set `T` (from root + library quality, or a scale):
    non-chord tone into the sweep — not a *pure* glissando).
 3. Keep combinations whose union of sounding pitch classes covers **all** of `T`.
 4. Rank solutions by: full coverage first, then fewest accidentals (naturals preferred), then fewest
-   pedal departures from the natural home, then a stable letter order.
+   pedal departures from the C♭-major (all-flat) home, then a stable letter order.
 5. Return the ranked list. If no pure solution exists, report that the sonority is not achievable as a
    single uninterrupted glissando.
+
+**Not-playable analysis.** When step 5 returns nothing, classify why:
+
+- `blocked-letter`: at least one letter has no position landing inside `T`, so that string can never
+  stay in the target. The blocked letters are named in the UI.
+- `coverage-mismatch`: every letter can land in `T`, but no combination covers the whole target.
+
+**Playable alternatives.** For a not-playable target, search the library for sonorities at the same
+root whose pitch-class set is a strict superset of `T` and *is* solvable. Rank them tidiest-first
+(preferred expansions per source quality, then fewest added notes, then smallest set), and present the
+top few with the added pitch classes and a solution count, so the user can broaden the target with the
+minimum practical color tones.
 
 ## 8. MIDI Output Specification
 
 Standard MIDI File **Type 1**, PPQ **960**.
 
 - Header: format 1, 2 tracks, PPQ 960.
-- Track 0: track name, tempo (Set Tempo meta), time signature, end of track.
+- Track 0: track name, tempo (Set Tempo meta), time signature (4/4 reference grid), end of track.
 - Track 1: instrument name (`Orchestral Harp`), optional Program Change (default off, GM program 47),
-  Note On / explicit Note Off events on the selected channel, end of track.
+  Note On / explicit Note Off events on the selected channel, end of track at or beyond the last
+  note-off.
 - Output notes are real (sounding) MIDI pitch numbers.
-- MIDI metadata and the default download filename are stable English regardless of UI language.
+- MIDI metadata and the default download filename (`concert-harp-glissando.mid`) are stable English
+  regardless of UI language.
 
-## 9. Tone.js Preview Specification
+## 9. MusicXML and Print Export
 
-- Audio starts only in response to the user's Play action.
-- Preview uses a **Tone.Sampler** with a switchable voice: Standard (`/samples/harp/`, default) or
-  High quality (`/samples/harp-hq/`). Each set loads on demand; if samples are unavailable it falls
-  back to a plucked synth so the app always previews. The voice affects preview audio only — never the
-  generated MIDI, MusicXML, or notation.
-- Stop cancels scheduled playback and silences active notes.
+- **MusicXML**: `score-partwise` 4.0. Notes are spelled by their **harp string letter plus the pedal
+  accidental** (`<step>` + `<alter>`), so the enharmonic spelling matches the pedal diagram (e.g.
+  F-flat, not E). Eighth notes, `divisions` 2, eight notes per 4/4 measure; the clef (treble/bass) is
+  chosen from the note range, and the first measure carries a `Pedals: …` text direction. Download
+  filename `concert-harp-glissando.musicxml`.
+- **Print / Save-as-PDF**: a print-only sheet rendered via the browser print dialog, containing the
+  pedal diagram, the grand-staff glissando, the recognised sonority, the pedal setting and range, and
+  app / GitHub / creator credits.
+- Both exports derive from the same generated `NoteEvent` data as the score and never change the MIDI
+  output. Export metadata is stable English regardless of UI language.
+
+## 10. Tone.js Preview Specification
+
+- Audio starts only in response to the user's Play action (`Tone.start()`).
+- Preview uses a **Tone.Sampler** with a switchable voice loaded on demand:
+  - **Standard** (default): `/samples/harp/`, 12 notes, mono, 22.05 kHz.
+  - **High quality**: `/samples/harp-hq/`, 22 notes, mono, 44.1 kHz (finer pitch coverage).
+  - Samples are bundled CC0 concert-harp recordings (FreePats / Versilian VCSL). Each set is probed
+    with a HEAD request and, if unavailable, the voice falls back to a plucked synth so the app always
+    previews. The voice affects preview audio only — never the generated MIDI, MusicXML, or notation.
+- A dense glissando piles many ringing strings together, so each note is triggered with a long natural
+  ring and scaled down by note density, feeding a master gain into a limiter to stay clear of clipping.
+- Stop cancels scheduled playback and releases active notes.
 - Preview reflects approximate velocity/volume; it does not emulate a specific recorded harp.
 
-## 10. Notation Specification
+## 11. Notation Specification
 
-- **Pedal diagram**: the standard 7-position diagram is the primary harp-notation artifact —
-  left group (D C B) and right group (E F G A) separated by a vertical divider, each mark drawn high
+- **Pedal diagram**: the standard 7-position diagram is the primary harp-notation artifact — left group (D C B) and right group (E F G A) separated by a vertical divider, each mark drawn high
   (♭), middle (♮), or low (♯) relative to the centre line.
-- **Staff view** (VexFlow): renders the resulting glissando notes for visual confirmation (later
-  phase may add the slanted gliss line and grace spelling).
-- Notation reflects generated `NoteEvent` timing as the source of truth and never changes MIDI output.
+- **Staff view** (VexFlow): a grand staff that renders the glissando the way harpists write it — the
+  anchor notes (start, the turn note for up-down / down-up sweeps, and the end) connected by a slanted
+  *gliss.* line. Notes are spelled by harp string letter plus pedal accidental, and split between
+  treble and bass clef at middle C.
+- Notation reflects generated `NoteEvent` / ordered-string data as the source of truth and never
+  changes MIDI output. (Per-grace-note spelling of the full sweep remains a later-phase refinement.)
 
-## 11. Test Strategy
+## 12. Share Links and Local Presets
 
-Vitest covers the engine:
+- **HarpDoc**: a versioned snapshot of the entire musical state (mode, reverse root/quality, and full
+  `GlissSettings`). It is the unit shared and stored.
+- **Share link**: the doc is JSON-encoded, base64url-packed, and placed in the URL hash (`#d=…`); the
+  app reads it on load. Decoding always runs through the same sanitizer/clamps as normal settings, so
+  a tampered or stale link cannot produce invalid state. No backend is involved.
+- **Presets**: named docs stored locally in **IndexedDB** (database `concert-harp-glissando`, store
+  `presets`), listed newest-first, with save / load / delete. Each loaded doc is re-sanitized.
+  Storage errors are surfaced to the user and never break the rest of the app.
+
+## 13. Pedal-Change Analysis
+
+- Capture one glissando's pedals as a "from" setting and compare it with the current "to" setting.
+- Report the per-letter changes grouped by foot (left D C B, right E F G A) and the per-foot counts.
+- A change is **playable in a single simultaneous motion** only when neither foot moves more than one
+  pedal. Otherwise it must be staggered, needing `max(leftChanges, rightChanges)` successive motions — flagged so the player leaves time to prepare them.
+
+## 14. Test Strategy
+
+Vitest covers the engine (56 tests across 11 files):
 
 - Pedal → sounding pitch class for all positions and the C♭-major home tuning.
 - The 47-string layout has the correct count and endpoints (C1=24, G7=103).
@@ -185,21 +266,26 @@ Vitest covers the engine:
   collapse.
 - Glissando timing: ordered notes, no repeated turn note, boundaries end exactly at total ticks,
   gate never produces zero/negative durations.
+- Dynamic contour: direction-aware loudness shape and curve mapping.
 - MIDI: output starts with `MThd`, is Type 1 with two tracks and PPQ 960; values clamped to MIDI
   ranges.
+- MusicXML: well-formed `score-partwise` spelled by string letter + pedal accidental.
+- Notation anchors: correct start / turn / end anchors per direction.
+- Settings normalization and share-link round-trip: encode → decode reproduces a clamped, valid doc.
+- Pedal-change: per-foot counts and single-motion vs successive-motion classification.
 
 The implementation must pass `npm run build` and `npm test`.
 
-## 12. Deployment
+## 15. Deployment
 
 Intended for GitHub + Cloudflare Pages, identical to the base project:
 
 - Build command: `npm run build`; output directory: `dist`.
-- Cloudflare Pages framework preset: Vite; Node.js 20+.
+- Cloudflare Pages framework preset: Vite; Node.js 20.19+ or 22.12+.
 - Security headers via `public/_headers` (copied to `dist/_headers`). Audio samples are served from
-  `'self'` so the existing CSP needs no relaxation.
+  `'self'`, so the existing CSP needs no relaxation.
 
-## 13. Excluded from v1.0
+## 16. Excluded from v1.0
 
 - Drag-based per-note editing and full notation editing.
 - Web MIDI API output.
