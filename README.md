@@ -1,9 +1,15 @@
 # Concert Harp Glissando Generator (v1.0)
 
-A browser-based production helper for designing **pedal-harp glissandi** and for finding the pedal
-setting that makes a single sweep sound like any chord or scale.
+A browser-based production helper for the composition and orchestration stage, designed for exploring double-action pedal harp glissandi and finding the pedal settings that make a single sweep realise a chosen chord or scale.
 
-Created by Teruyuki Shiraiwa.
+Initial public release: **June 21, 2026 (JST)**
+
+Current release: **Concert Harp Glissando Generator v1.0 - June 21, 2026 (JST)**
+
+Official site: <https://concert-harp-glissando-generator.pages.dev/>
+
+Created by **Teruyuki Shiraiwa / 白岩晃行**.
+Creator website: <https://teruyukishiraiwa.art/>
 
 ## Visual overview
 
