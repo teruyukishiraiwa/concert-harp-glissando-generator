@@ -8,7 +8,7 @@ Current release: **Concert Harp Glissando Generator v1.0 - June 21, 2026 (JST)**
 
 Official site: <https://concert-harp-glissando-generator.pages.dev/>
 
-Created by **Teruyuki Shiraiwa / 白岩晃行**.
+Created by **Teruyuki Shiraiwa / 白岩晃行**.  
 Creator website: <https://teruyukishiraiwa.art/>
 
 ## Visual overview
